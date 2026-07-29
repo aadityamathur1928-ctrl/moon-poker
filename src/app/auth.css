@@ -1,0 +1,55 @@
+/* Shared styles for the sign-up / sign-in screens. */
+.auth-wrap { min-height: calc(100vh - 0px); display: grid; place-items: center; padding: 40px 20px; }
+.auth-card { width: 100%; max-width: 420px; background: var(--panel-solid); border: 1px solid var(--border); border-radius: 20px; padding: 32px; box-shadow: var(--shadow); }
+.auth-brand { display: flex; align-items: center; gap: 10px; font-weight: 900; font-size: 22px; justify-content: center; margin-bottom: 6px; }
+.auth-brand .moon { font-size: 26px; filter: drop-shadow(0 0 12px rgba(124,92,255,0.6)); }
+.auth-brand b { background: linear-gradient(90deg, #fff, var(--accent-2)); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+.auth-title { font-size: 24px; font-weight: 900; text-align: center; letter-spacing: -0.02em; margin-top: 14px; }
+.auth-sub { text-align: center; color: var(--text-dim); font-size: 14px; margin-top: 6px; margin-bottom: 22px; }
+.auth-form { display: flex; flex-direction: column; gap: 14px; }
+.auth-error { background: rgba(255,92,116,0.12); border: 1px solid var(--red); color: #ffb3c0; border-radius: 10px; padding: 10px 12px; font-size: 13px; font-weight: 600; }
+.auth-foot { text-align: center; margin-top: 18px; font-size: 14px; color: var(--text-dim); }
+.auth-foot a { color: var(--accent-2); font-weight: 700; }
+.auth-hint { text-align: center; font-size: 12px; color: var(--text-faint); margin-top: 14px; line-height: 1.5; }
+
+/* ── "Continue with Google" button + account chooser ─────────────────────── */
+.gbtn { width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px;
+  background: #fff; color: #1f1f1f; border: 1px solid #dadce0; border-radius: 10px;
+  padding: 11px 16px; font-size: 14px; font-weight: 600; cursor: pointer;
+  transition: background .15s, box-shadow .15s; }
+.gbtn:hover { background: #f7f8f8; box-shadow: 0 1px 3px rgba(60,64,67,0.25); }
+.gbtn:active { background: #eef0f1; }
+
+.auth-or { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--text-faint); font-size: 12px; }
+.auth-or::before, .auth-or::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+
+.gmodal-backdrop { position: fixed; inset: 0; z-index: 200; background: rgba(8,10,18,0.62);
+  backdrop-filter: blur(3px); display: grid; place-items: center; padding: 20px; }
+.gmodal { width: 100%; max-width: 400px; background: #fff; color: #202124; border-radius: 16px;
+  overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.45); }
+.gmodal-head { padding: 26px 24px 14px; text-align: center; }
+.gmodal-logo { display: inline-flex; padding: 8px; border-radius: 999px; background: #fff; }
+.gmodal-title { font-size: 20px; font-weight: 500; margin-top: 8px; color: #202124; }
+.gmodal-sub { font-size: 14px; color: #5f6368; margin-top: 2px; }
+.gmodal-sub b { color: #202124; font-weight: 600; }
+
+.gaccts { padding: 8px 8px 4px; }
+.gacct { width: 100%; display: flex; align-items: center; gap: 14px; padding: 12px 16px;
+  background: transparent; border: none; border-radius: 10px; cursor: pointer; text-align: left; }
+.gacct:hover { background: #f1f3f4; }
+.gacct:disabled { opacity: .55; cursor: default; }
+.gacct-av { width: 36px; height: 36px; border-radius: 999px; display: grid; place-items: center;
+  background: #1a73e8; color: #fff; font-weight: 600; font-size: 16px; flex: none; }
+.gacct-av--add { background: #e8eaed; color: #5f6368; font-size: 22px; font-weight: 400; }
+.gacct-meta { display: flex; flex-direction: column; min-width: 0; }
+.gacct-name { font-size: 14px; font-weight: 600; color: #202124; }
+.gacct-email { font-size: 13px; color: #5f6368; overflow: hidden; text-overflow: ellipsis; }
+
+.gform { padding: 12px 24px 4px; display: flex; flex-direction: column; gap: 14px; }
+.gform .field label { color: #5f6368; font-size: 13px; }
+.gform .input { background: #fff; color: #202124; border: 1px solid #dadce0; }
+.gform .input:focus { border-color: #1a73e8; outline: none; }
+.glink { background: none; border: none; color: #1a73e8; font-size: 13px; font-weight: 600;
+  cursor: pointer; align-self: flex-start; padding: 4px 0; }
+
+.gmodal-foot { padding: 14px 24px 20px; text-align: center; font-size: 12px; color: #5f6368; }

@@ -1,0 +1,110 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   Moon Poker — Drill / Puzzle page (PRD §4.10, §8.5)
+   Page-specific styles. Reuses the global design system in globals.css.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ── Playing cards ──
+   The .pc renderer's CSS lives in the table route stylesheet, which isn't
+   loaded here, so the base card rules are re-declared for the drill page. */
+.pc { position: relative; border-radius: 7px; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,0.35); display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 900; line-height: 1; color: var(--suit, #1b2340); border: 1px solid rgba(0,0,0,0.1); }
+.pc__rank { font-size: 1em; }
+.pc__suit { font-size: 0.95em; }
+.pc--back { background: repeating-linear-gradient(45deg, #2a3560, #2a3560 4px, #232c52 4px, #232c52 8px); border: 1px solid #3a4680; box-shadow: inset 0 0 0 2px rgba(124,92,255,0.25); }
+.pc--wild { box-shadow: 0 0 0 2px var(--gold), 0 2px 6px rgba(0,0,0,0.35); }
+.pc--md { width: 52px; height: 72px; font-size: 19px; }
+.pc--lg { width: 72px; height: 100px; font-size: 26px; }
+
+/* ── Hero extras ── */
+.drill-coldstart { font-size: 13px; margin-top: 10px; }
+.drill-coldstart b { color: var(--text-dim); }
+
+/* ── Top stats ── */
+.drill-stats { margin: 6px 0 20px; }
+.drill-stat-unit { font-size: 13px; font-weight: 700; color: var(--text-faint); letter-spacing: 0; }
+
+/* ── Puzzle board card ── */
+.drill-board {
+  padding: 26px;
+  max-width: 780px;
+  margin: 0 auto;
+  min-height: 320px;
+}
+
+.drill-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+  min-height: 260px; text-align: center;
+}
+.drill-empty__msg { font-size: 15px; color: var(--text-dim); max-width: 360px; }
+.drill-spinner { display: inline-block; width: 18px; height: 18px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; vertical-align: -3px; margin-right: 8px; }
+
+.drill-badges { margin-bottom: 16px; }
+
+.drill-prompt {
+  font-size: 20px; font-weight: 800; line-height: 1.4; letter-spacing: -0.01em;
+  margin-bottom: 24px;
+}
+
+/* ── Cards ── */
+.drill-cards {
+  display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-end;
+  margin-bottom: 28px;
+}
+.drill-cards__group { display: flex; flex-direction: column; gap: 8px; }
+.drill-cards__label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 800; }
+.drill-hand { display: flex; gap: 8px; }
+.drill-cards .pc--md.pc--back { background: rgba(255,255,255,0.03); border: 1px dashed rgba(255,255,255,0.14); box-shadow: none; }
+
+/* ── Action buttons ── */
+.drill-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+.drill-action { flex: 1; min-width: 120px; }
+.drill-grading { margin-top: 16px; font-size: 13px; }
+.drill-error { margin-top: 14px; color: var(--red); font-size: 13px; font-weight: 700; }
+
+/* ── Result panel ── */
+.drill-result {
+  margin-top: 22px; padding: 20px;
+  border-radius: var(--radius); border: 1px solid var(--border);
+  background: var(--bg-2);
+  animation: drillResultIn .28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes drillResultIn { from { opacity: 0; transform: translateY(14px); } }
+
+.drill-result.is-correct { border-color: rgba(69,230,164,0.5); background: linear-gradient(180deg, rgba(69,230,164,0.10), var(--bg-2)); }
+.drill-result.is-close { border-color: rgba(255,176,32,0.5); background: linear-gradient(180deg, rgba(255,176,32,0.10), var(--bg-2)); }
+.drill-result.is-wrong { border-color: rgba(255,92,116,0.5); background: linear-gradient(180deg, rgba(255,92,116,0.10), var(--bg-2)); }
+
+.drill-result__head { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+.drill-result__icon {
+  width: 40px; height: 40px; flex-shrink: 0; border-radius: 50%;
+  display: grid; place-items: center; font-size: 20px; font-weight: 900; color: #04120c;
+}
+.is-correct .drill-result__icon { background: var(--green); }
+.is-close .drill-result__icon { background: var(--amber); }
+.is-wrong .drill-result__icon { background: var(--red); color: #fff; }
+.drill-result__verdict { font-size: 18px; font-weight: 900; letter-spacing: -0.01em; }
+.is-correct .drill-result__verdict { color: var(--green); }
+.is-close .drill-result__verdict { color: var(--amber); }
+.is-wrong .drill-result__verdict { color: var(--red); }
+.drill-result__sub { font-size: 13px; margin-top: 2px; }
+.drill-result__sub b { text-transform: capitalize; color: var(--text); }
+
+.drill-metrics {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+  margin-bottom: 16px;
+}
+.drill-metric { background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; }
+.drill-metric__k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 700; }
+.drill-metric__v { font-size: 16px; font-weight: 800; margin-top: 4px; }
+
+.drill-explanation {
+  font-size: 14px; line-height: 1.55; color: var(--text-dim);
+  border-left: 3px solid var(--accent); padding: 4px 0 4px 14px;
+  margin-bottom: 20px;
+}
+
+@media (max-width: 560px) {
+  .drill-board { padding: 18px; }
+  .drill-prompt { font-size: 17px; }
+  .drill-metrics { grid-template-columns: 1fr; }
+  .drill-action { min-width: 0; }
+}
