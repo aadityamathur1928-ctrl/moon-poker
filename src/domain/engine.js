@@ -169,12 +169,14 @@ export class PokerEngine {
 
   _nextOccupied(fromSeat, seats) {
     const seatNums = seats.map((s) => s.seat).sort((a, b) => a - b);
-    const idx = seatNums.indexOf(fromSeat);
-    for (let k = 1; k <= seatNums.length; k++) {
-      const cand = seatNums[(idx + k) % seatNums.length];
-      const s = seats.find((x) => x.seat === cand);
-      if (s && s.stack > 0) return cand;
-    }
+    if (!seatNums.length) return fromSeat;
+    // Find the next present seat strictly greater than fromSeat (wrapping around).
+    // This works even when `fromSeat` (last hand's button) is NO LONGER seated —
+    // we advance from its numeric position rather than jumping to seat 0.
+    const withStack = (cand) => { const s = seats.find((x) => x.seat === cand); return s && s.stack > 0; };
+    // Candidates greater than fromSeat, then those wrapping from the start.
+    const ordered = [...seatNums.filter((n) => n > fromSeat), ...seatNums.filter((n) => n <= fromSeat)];
+    for (const cand of ordered) if (withStack(cand)) return cand;
     return fromSeat;
   }
 
@@ -336,7 +338,20 @@ export class PokerEngine {
     // Advance one more street (deal flop/turn/river). _advanceStreet re-sets
     // runningOut=true when still all-in, so we can keep stepping.
     this._advanceStreet();
-    return { done: s.street === 'showdown' };
+    return { done: this.state.street === 'showdown' };
+  }
+
+  // Watchdog escape hatch: deal out any remaining community cards immediately and
+  // settle. Called by the Room only if a paced run-out ever stalls, so a hand can
+  // never hang with chips committed and no winner. Idempotent once at showdown.
+  forceSettle() {
+    const s = this.state;
+    if (!s || s.street === 'showdown') return;
+    const deal = (n) => { for (let i = 0; i < n && s.deck.length; i++) s.board.push(s.deck.shift()); };
+    // Fill the board up to 5 community cards, then settle.
+    deal(Math.max(0, 5 - s.board.length));
+    s.runningOut = false;
+    this._settle(false);
   }
 
   _firstToActPostflop() {
@@ -467,12 +482,15 @@ export class PokerEngine {
     if (!s) return { ok: false, error: 'no hand' };
     const player = this.playerBySeat(seat);
     if (!player) return { ok: false, error: 'no seat' };
-    if (player.folded) return { ok: false, error: 'you have folded' };
     const contested = s.players.filter((p) => !p.folded).length > 1;
     const isShowdown = s.street === 'showdown';
-    // You may reveal at showdown, or when you're the last player standing (won by
-    // folds and want to show). Not mid-hand while the pot is still contested.
-    if (contested && !isShowdown) return { ok: false, error: 'can only show at showdown or after winning' };
+    // A FOLDED player may always flash their cards (show a bluff) — the pot is no
+    // longer theirs, so there's nothing to protect. A still-live player may reveal
+    // at showdown or once they're the last one standing, but NOT while the pot is
+    // still contested (that would leak live info).
+    if (!player.folded && contested && !isShowdown) {
+      return { ok: false, error: 'can only show at showdown or after winning' };
+    }
     player.revealed = true;
     return { ok: true, state: this.state };
   }
@@ -493,7 +511,9 @@ export class PokerEngine {
       const isSelf = p.userId && p.userId === viewerUserId;
       let showHole = false;
       if (isSelf) showHole = true;
-      else if (isShowdown && p.revealed) showHole = true;
+      // A player who explicitly chose to reveal (Show Cards) is visible to
+      // everyone — at showdown OR after folding to flash a bluff mid-hand.
+      else if (p.revealed) showHole = true;
       else if (p.forceShown && isShowdown) showHole = true;
       else if (spectatorMode === 'live') showHole = true;
       else if (opts.godHandViewer && p.godHandRequested && isShowdown) showHole = true;
@@ -562,6 +582,8 @@ export class PokerEngine {
         variant: s.config.variant,
         powers: s.config.powers,
         winningsVisibility: s.config.winningsVisibility,
+        buyIn: s.config.buyIn,
+        rebuy: s.config.rebuy,
       },
     };
   }

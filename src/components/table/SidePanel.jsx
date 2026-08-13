@@ -17,7 +17,8 @@ export default function SidePanel({ chat, onSend, game, youSeat, rated, buddyEna
         {buddyEnabled && <button className={tab === 'buddy' ? 'active' : ''} onClick={() => setTab('buddy')}>🤖 Buddy</button>}
         <button className={tab === 'log' ? 'active' : ''} onClick={() => setTab('log')}>📜 Log</button>
       </div>
-      <div className="side-body">
+      {/* key on `tab` so switching panels replays a quick fade/slide-in */}
+      <div className="side-body side-body--anim" key={tab}>
         {tab === 'chat' && <ChatTab chat={chat} onSend={onSend} />}
         {tab === 'buddy' && buddyEnabled && <BuddyTab game={game} youSeat={youSeat} rated={rated} />}
         {tab === 'log' && <LogTab game={game} />}
@@ -30,7 +31,7 @@ function ChatTab({ chat, onSend }) {
   const [text, setText] = useState('');
   const ref = useRef(null);
   const me = getIdentity();
-  useEffect(() => { ref.current?.scrollTo(0, ref.current.scrollHeight); }, [chat]);
+  useEffect(() => { ref.current?.scrollTo({ top: ref.current.scrollHeight, behavior: 'smooth' }); }, [chat]);
   const submit = (e) => { e.preventDefault(); if (text.trim()) { onSend(text.trim()); setText(''); } };
   return (
     <>

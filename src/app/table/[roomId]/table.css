@@ -28,12 +28,18 @@
 .side-toggle { position: absolute; top: 14px; left: -32px; z-index: 25; width: 32px; height: 44px;
   display: grid; place-items: center; cursor: pointer;
   background: var(--bg-1); color: var(--text-dim); border: 1px solid var(--border); border-right: none;
-  border-radius: 10px 0 0 10px; box-shadow: -4px 0 12px rgba(0,0,0,.25); transition: color .15s ease; }
-.side-toggle:hover { color: #fff; }
-.table-side__body { height: 100%; min-height: 0; overflow: hidden; }
+  border-radius: 10px 0 0 10px; box-shadow: -4px 0 12px rgba(0,0,0,.25);
+  transition: color .18s ease, background .18s ease, transform .18s cubic-bezier(.2,.8,.3,1); }
+.side-toggle:hover { color: #fff; background: var(--bg-2); transform: translateX(-2px); }
+.side-toggle:active { transform: translateX(0) scale(.94); }
+/* Chevron flips to point the right way for open vs closed. */
+.side-toggle svg { transition: transform .28s cubic-bezier(.2,.8,.3,1); }
+.table-layout--side-closed .side-toggle svg { transform: rotate(180deg); }
+.table-side__body { height: 100%; min-height: 0; overflow: hidden;
+  transition: opacity .24s ease, transform .28s cubic-bezier(.2,.8,.3,1); }
 /* When collapsed, hide the body but keep the toggle tab reachable at the screen edge. */
 .table-layout--side-closed .table-side { overflow: visible; }
-.table-layout--side-closed .table-side__body { opacity: 0; pointer-events: none; }
+.table-layout--side-closed .table-side__body { opacity: 0; transform: translateX(12px); pointer-events: none; }
 .table-loading, .table-loading { flex: 1; display: grid; place-content: center; color: var(--text-dim); text-align: center; }
 
 /* ═══════════ Felt ═══════════ */
@@ -121,10 +127,15 @@
 .side-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .side-tabs { display: flex; gap: 6px; padding: 14px 14px 0; }
 .side-tabs button { flex: 1; padding: 10px 8px; font-size: 13px; font-weight: 700; background: rgba(255,255,255,0.02);
-  border: 1px solid transparent; color: #8b88a6; border-radius: 12px; position: relative; transition: color .15s, background .15s, border-color .15s; cursor: pointer; }
-.side-tabs button:hover { color: #cfcde6; background: rgba(150,130,235,0.06); }
+  border: 1px solid transparent; color: #8b88a6; border-radius: 12px; position: relative;
+  transition: color .18s, background .18s, border-color .18s, transform .12s cubic-bezier(.2,.8,.3,1); cursor: pointer; }
+.side-tabs button:hover { color: #cfcde6; background: rgba(150,130,235,0.06); transform: translateY(-1px); }
+.side-tabs button:active { transform: translateY(0) scale(.96); }
 .side-tabs button.active { color: #fff; background: rgba(120,92,210,0.16); border-color: rgba(160,140,240,0.34); box-shadow: 0 2px 10px rgba(120,92,210,0.18) inset; }
 .side-body { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 12px 12px 14px; }
+/* Switching tabs replays a quick fade + slide so panels feel like a real surface. */
+.side-body--anim { animation: sp-tab-in .26s cubic-bezier(.2,.8,.3,1) both; }
+@keyframes sp-tab-in { 0% { opacity: 0; transform: translateY(6px); } 100% { opacity: 1; transform: translateY(0); } }
 
 /* Shared empty state — centered icon + subtitle, so panels never feel bare */
 .sp-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center;
@@ -136,7 +147,9 @@
 .chat-log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 11px; padding: 6px 4px 10px; scrollbar-width: thin; scrollbar-color: rgba(160,140,240,0.3) transparent; }
 .chat-log::-webkit-scrollbar { width: 6px; }
 .chat-log::-webkit-scrollbar-thumb { background: rgba(160,140,240,0.28); border-radius: 3px; }
-.chat-msg { display: flex; flex-direction: column; gap: 3px; max-width: 86%; align-self: flex-start; }
+.chat-msg { display: flex; flex-direction: column; gap: 3px; max-width: 86%; align-self: flex-start;
+  animation: chat-msg-in .3s cubic-bezier(.2,.8,.3,1) both; }
+@keyframes chat-msg-in { 0% { opacity: 0; transform: translateY(8px) scale(.96); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
 .chat-msg.me { align-self: flex-end; align-items: flex-end; }
 .chat-msg__who { font-size: 11px; font-weight: 700; color: #b9a6ff; padding: 0 6px; letter-spacing: .01em; }
 .chat-msg.me .chat-msg__who { color: #9f86df; }

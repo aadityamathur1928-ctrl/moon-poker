@@ -21,14 +21,23 @@ import { getIdentity } from '../../lib/identity';
 const VideoCtx = createContext({ byUser: {}, live: false, local: null });
 
 // A stable-per-TAB token (survives reloads within the tab via sessionStorage, but
-// differs across tabs) so each tab gets a unique LiveKit identity.
+// is UNIQUE across tabs) so each tab gets a distinct LiveKit identity and tabs
+// never kick each other with DUPLICATE_IDENTITY. Uses crypto UUID so two tabs
+// opened at the same instant can't collide (the old performance.now() could).
 function tabToken() {
   if (typeof window === 'undefined') return '0';
   try {
     let t = sessionStorage.getItem('mp_tabtok');
-    if (!t) { t = Math.floor(performance.now() * 1000).toString(36) + (window.name || ''); sessionStorage.setItem('mp_tabtok', t); }
+    if (!t) {
+      t = (crypto?.randomUUID?.() || (crypto?.getRandomValues?.(new Uint32Array(2)) || []).join('-') || String(performance.now())).slice(0, 12);
+      sessionStorage.setItem('mp_tabtok', t);
+    }
     return t;
-  } catch { return String(Math.floor(performance.now())); }
+  } catch {
+    // sessionStorage blocked (rare) → a fresh random token; still unique per load.
+    try { return (crypto?.randomUUID?.() || '').slice(0, 12) || 't' + performance.now(); }
+    catch { return 't' + performance.now(); }
+  }
 }
 // Strip the per-tab suffix so seat matching still keys on the app userId.
 function identityToUserId(identity) {
@@ -81,12 +90,13 @@ export default function TableVideoProvider({ roomId, enabled = true, audioOnly =
   }, [roomId, enabled]);
 
   // Not configured / not connected yet → provide an empty map so the table still
-  // renders (avatars/initials) without waiting on video.
+  // renders (avatars/initials) without waiting on video. Include `local: null`
+  // explicitly so consumers doing `localAV === null` behave consistently.
   if (!enabled || (conn && conn.configured === false)) {
-    return <VideoCtx.Provider value={{ byUser: {}, live: false }}>{children}</VideoCtx.Provider>;
+    return <VideoCtx.Provider value={{ byUser: {}, live: false, local: null }}>{children}</VideoCtx.Provider>;
   }
   if (!conn) {
-    return <VideoCtx.Provider value={{ byUser: {}, live: false }}>{children}</VideoCtx.Provider>;
+    return <VideoCtx.Provider value={{ byUser: {}, live: false, local: null }}>{children}</VideoCtx.Provider>;
   }
 
   return (
@@ -98,8 +108,6 @@ export default function TableVideoProvider({ roomId, enabled = true, audioOnly =
       // LiveKit re-asserts them and fights the manual mic/cam toggles. We enable
       // them once after connect (see TrackBridge) so the toggles stay authoritative.
       onError={(e) => console.error('[AV] LiveKitRoom error:', e?.message || e)}
-      onConnected={() => console.log('[AV] LiveKit connected')}
-      onDisconnected={(r) => console.warn('[AV] LiveKit disconnected:', r)}
       data-lk-theme="default"
       style={{ display: 'contents' }}   // don't disturb table layout
     >
@@ -131,6 +139,9 @@ function TrackBridge({ audioOnly, children }) {
     clearTimeout(statusTimer.current);
     if (!sticky) statusTimer.current = setTimeout(() => setAvStatus(null), 2600);
   }, []);
+  // Clear the pending status timer on unmount so it never fires setState on an
+  // unmounted component (happens if you leave the table right after a toggle).
+  useEffect(() => () => clearTimeout(statusTimer.current), []);
 
   // We DON'T auto-enable the camera anymore. Auto-enabling before any user
   // gesture is exactly what browsers block ("getUserMedia requires a user
@@ -141,41 +152,34 @@ function TrackBridge({ audioOnly, children }) {
   // surfacing any failure (permission denied, no device, in use) to the UI so
   // the button can show *why* nothing happened instead of failing silently.
   const setDevice = useCallback(async (kind, next) => {
-    console.log(`[AV] setDevice(${kind}, ${next}) — connState=${connState} hasParticipant=${!!localParticipant}`);
     const label = kind === 'camera' ? 'Camera' : 'Mic';
     if (!localParticipant) { flash(`${label}: video still connecting…`); return; }
     flash(`${label} ${next ? 'on' : 'off'}…`, true);   // instant visible feedback
     setBusy(true); setAvError(null);
     try {
-      // setCameraEnabled/setMicrophoneEnabled need a signaling round-trip. If the
-      // connection is flapping, the promise can HANG with no error — which reads
-      // as "the button does nothing". Race it against a timeout, and on timeout
-      // fall back to muting/unmuting the local track DIRECTLY (no server needed).
-      const call = kind === 'camera'
-        ? localParticipant.setCameraEnabled(next)
-        : localParticipant.setMicrophoneEnabled(next);
-      const outcome = await Promise.race([
-        Promise.resolve(call).then(() => 'ok'),
-        new Promise((r) => setTimeout(() => r('timeout'), 3500)),
-      ]);
-      if (outcome === 'timeout') {
+      // Ask LiveKit to enable/disable the device. This publishes/unpublishes the
+      // track and syncs it to the room. We await it fully (no racing timeout that
+      // could later flip the state back — the old bug where the button appeared to
+      // do nothing / bounce). If the publish is momentarily slow the button just
+      // shows "…"; the connection is kept stable by the per-tab identity below.
+      if (kind === 'camera') await localParticipant.setCameraEnabled(next);
+      else await localParticipant.setMicrophoneEnabled(next);
+      flash(`${label} ${next ? 'on' : 'off'} ✓`);
+    } catch (e) {
+      const name = e?.name || '';
+      // Fallback: if the publish path errored but a local track already exists,
+      // mute/unmute it directly so the button still does *something* useful.
+      try {
         const pubs = kind === 'camera'
           ? Array.from(localParticipant.videoTrackPublications?.values?.() || [])
           : Array.from(localParticipant.audioTrackPublications?.values?.() || []);
-        const pub = pubs.find((p) => p.track);
-        console.warn(`[AV] ${kind} toggle timed out — direct track fallback available=${!!pub}`);
-        if (pub?.track) {
-          if (next) await pub.track.unmute(); else await pub.track.mute();
+        const track = pubs.find((p) => p.track)?.track;
+        if (track && !/NotAllowed|NotFound|NotReadable|permission|denied/i.test(name + (e?.message || ''))) {
+          if (next) await track.unmute(); else await track.mute();
           flash(`${label} ${next ? 'on' : 'off'} ✓`);
-        } else {
-          flash(`${label}: connection stalled — try again`);
+          return;
         }
-      } else {
-        console.log(`[AV] setDevice(${kind}, ${next}) OK — cam=${localParticipant.isCameraEnabled} mic=${localParticipant.isMicrophoneEnabled}`);
-        flash(`${label} ${next ? 'on' : 'off'} ✓`);
-      }
-    } catch (e) {
-      const name = e?.name || '';
+      } catch {}
       const friendly =
         name === 'NotAllowedError' || /permission|denied/i.test(e?.message || '')
           ? `${label} blocked by the browser — click the 🔒/🎥 icon in the address bar and allow it.`

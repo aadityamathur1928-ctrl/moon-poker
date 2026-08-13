@@ -24,6 +24,7 @@ let ws = null;
 let reconnectTimer = null;
 let helloSent = false;
 let authRetryPending = false;  // guards the one-shot session refresh on unauthorized
+let intentionalClose = false;  // true while disconnect() tears down — suppresses auto-reconnect
 const pendingQueue = [];
 
 const useSocket = create((set, get) => ({
@@ -43,34 +44,62 @@ const useSocket = create((set, get) => ({
   notice: null,
 
   connect: () => {
+    intentionalClose = false;        // a fresh connect cancels any pending teardown
+    clearTimeout(reconnectTimer);    // don't leave a stale reconnect armed
+    // Already connecting or open → don't open a second, untracked socket.
     if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+    // A CLOSING socket still owns its handlers; detach them so its onclose can't
+    // schedule a competing reconnect after we've moved on.
+    if (ws) { ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null; ws = null; }
     const auth = useAuth.getState();
     // Need an authenticated session to connect; retry once it exists.
     if (!auth.user || !auth.token) { scheduleReconnect(get); return; }
     const identity = { userId: auth.user.id, name: auth.user.displayName };
     set({ identity });
+    let sock;
     try {
-      ws = new WebSocket(resolveWsUrl());
+      sock = new WebSocket(resolveWsUrl());
     } catch {
       scheduleReconnect(get);
       return;
     }
-    ws.onopen = () => {
+    ws = sock;
+    // Guard every handler with `sock === ws` so a superseded socket's late events
+    // can't mutate shared state or arm reconnects for a connection we've replaced.
+    sock.onopen = () => {
+      if (sock !== ws) { try { sock.close(); } catch {} return; }
       set({ connected: true });
       // Send only the hello handshake here. The queued messages are flushed once
       // the server confirms auth with `ready` — sending them before `hello` has
       // been verified (it's async server-side) would race and get rejected.
       raw({ t: 'hello', userId: identity.userId, name: identity.name, token: auth.token });
     };
-    ws.onclose = () => { set({ connected: false }); helloSent = false; scheduleReconnect(get); };
-    ws.onerror = () => { try { ws.close(); } catch {} };
-    ws.onmessage = (ev) => {
+    sock.onclose = () => {
+      if (sock !== ws) return;       // a stale socket closing — ignore
+      set({ connected: false }); helloSent = false;
+      if (!intentionalClose) scheduleReconnect(get);
+    };
+    sock.onerror = () => { try { sock.close(); } catch {} };
+    sock.onmessage = (ev) => {
+      if (sock !== ws) return;
       let msg; try { msg = JSON.parse(ev.data); } catch { return; }
       handle(msg, set, get);
     };
   },
 
-  disconnect: () => { if (ws) { try { ws.close(); } catch {} ws = null; } },
+  disconnect: () => {
+    // Deliberate teardown: stop any pending reconnect, detach handlers so the
+    // socket's own onclose can't re-arm one, then close. No zombie reconnect.
+    intentionalClose = true;
+    clearTimeout(reconnectTimer);
+    if (ws) {
+      ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null;
+      try { ws.close(); } catch {}
+      ws = null;
+    }
+    helloSent = false;
+    set({ connected: false });
+  },
 
   send: (obj) => {
     if (ws && ws.readyState === 1 && helloSent) raw(obj);
@@ -118,14 +147,19 @@ function handle(msg, set, get) {
       // to refresh the session from /api/auth/me and reconnect silently; only
       // surface the "sign in again" toast if that refresh fails.
       helloSent = false;
-      try { ws && ws.close(); } catch {}
+      // Suppress the auto-reconnect from this close — the refresh path below owns
+      // the single reconnect, so we don't get two competing reconnect attempts.
+      intentionalClose = true;
+      clearTimeout(reconnectTimer);
+      if (ws) { ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null; try { ws.close(); } catch {} }
       ws = null;
+      set({ connected: false });
       if (!authRetryPending) {
         authRetryPending = true;
         useAuth.getState().refresh()
           .then((user) => {
             authRetryPending = false;
-            if (user && useAuth.getState().token) { get().connect(); }
+            if (user && useAuth.getState().token) { get().connect(); }  // connect() clears intentionalClose
             else { set({ toast: 'Session expired — please sign in again.' }); }
           })
           .catch(() => { authRetryPending = false; set({ toast: 'Session expired — please sign in again.' }); });

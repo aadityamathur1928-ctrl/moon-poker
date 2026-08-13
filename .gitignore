@@ -17,6 +17,9 @@ next-env.d.ts
 .env.development.local
 .env.production.local
 
+# ─── runtime data (player accounts / state — not source) ────────────────────
+/.data/
+
 # ─── logs ───────────────────────────────────────────────────────────────────
 *.log
 npm-debug.log*

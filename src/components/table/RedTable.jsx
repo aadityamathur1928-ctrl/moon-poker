@@ -46,6 +46,37 @@ function fmt(n) {
   return Number(n).toLocaleString('en-US');
 }
 
+// Smoothly tween a number toward its target so the pot/stack "rolls up" instead
+// of snapping. Uses rAF; falls back to the raw value if timing isn't available.
+function useCountUp(target, ms = 600) {
+  const [val, setVal] = useState(target);
+  const valRef = useRef(target);           // always the currently-displayed value
+  const rafRef = useRef(0);
+  const startRef = useRef(0);
+  useEffect(() => {
+    // Tween from whatever is CURRENTLY on screen (valRef), so a target that
+    // changes mid-animation continues smoothly instead of snapping from a stale
+    // start value.
+    const from = valRef.current;
+    if (from === target) return;
+    cancelAnimationFrame(rafRef.current);
+    startRef.current = 0;
+    const step = (t) => {
+      if (!startRef.current) startRef.current = t;
+      const p = Math.min(1, (t - startRef.current) / ms);
+      const eased = 1 - Math.pow(1 - p, 3);              // ease-out cubic
+      const cur = Math.round(from + (target - from) * eased);
+      valRef.current = cur;
+      setVal(cur);
+      if (p < 1) rafRef.current = requestAnimationFrame(step);
+    };
+    rafRef.current = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [target, ms]);
+  useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
+  return val;
+}
+
 // A short status pill per seat, mirroring the mockup's "Called / Raised / Folded
 // / Checked" chips — but computed from the player's real last action / state.
 function statusPill(p, isTurn) {
@@ -192,12 +223,15 @@ export default function RedTable({
   }, []);
 
   // ── Live countdown, ticking off the server deadline (not a fake loop). ──────
+  // One persistent interval (not re-created every turn) that only advances `now`
+  // while a deadline is active — avoids churning setInterval on each new deadline.
   const [now, setNow] = useState(() => Date.now());
+  const deadlineRef = useRef(deadlineAt);
+  deadlineRef.current = deadlineAt;
   useEffect(() => {
-    if (!deadlineAt) return;
-    const id = setInterval(() => setNow(Date.now()), 250);
+    const id = setInterval(() => { if (deadlineRef.current) setNow(Date.now()); }, 250);
     return () => clearInterval(id);
-  }, [deadlineAt]);
+  }, []);
 
   // ── Community-card deal animation ──────────────────────────────────────────
   // Each board card "swirls" in from the deck and lands with a stagger. We track
@@ -217,19 +251,23 @@ export default function RedTable({
 
   useEffect(() => {
     const prev = prevRef.current;
+    // `cancelled` guards the timer callbacks so nested timers created INSIDE a
+    // running timeout can't fire setState after this effect re-runs / unmounts
+    // (they'd escape a plain array-clear otherwise — the old leak). Each run gets
+    // a fresh flag; cleanup flips it and clears every tracked timer.
+    let cancelled = false;
     const clearAll = () => { timersRef.current.forEach(clearTimeout); timersRef.current = []; };
+    const track = (fn, ms) => { const id = setTimeout(() => { if (!cancelled) fn(); }, ms); timersRef.current.push(id); return id; };
 
     // New hand → reset (board cleared). Don't animate the empty board.
     if (prev.handId !== handId) {
       clearAll();
-      // Shuffle sound on a genuinely new hand (not the first mount / mid-hand join,
-      // where there's no prior hand to have just ended).
       if (prev.handId != null) playShuffle();
       prev.handId = handId;
       prev.dealt = dealtCount;
       setRevealed(dealtCount);   // whatever's already there shows instantly
       setAnimIndex(-1);
-      return;
+      return () => { cancelled = true; };
     }
 
     // Same hand, more cards than before → deal the new ones with a stagger.
@@ -238,43 +276,37 @@ export default function RedTable({
       const from = prev.dealt;
       const to = dealtCount;
       const newCount = to - from;
-      // When a whole flop (3 cards) arrives at once — e.g. the first street of an
-      // all-in run-out — deal them QUICKLY (tight stagger) so they finish before
-      // the server sends the next street ~1.4s later. A normal single-card street
-      // (turn/river) gets the full beat. This kills the stutter of overlapping
-      // animations fighting each other.
+      // A whole flop (3 cards) arriving at once deals QUICKLY so it finishes
+      // before the next street; a single turn/river card gets the full beat.
       const STEP = newCount >= 3 ? 260 : 340;
       for (let i = from; i < to; i++) {
         const delay = (i - from) * STEP;
         const isTurnRiver = i >= 3;
-        const dealMs = isTurnRiver ? 1150 : 900;   // full animation length
-        // Sound fires when the card visually LANDS in its slot — tuned to the CSS
-        // fly-in so the clink matches the card touching down (not before/after).
+        const dealMs = isTurnRiver ? 1150 : 900;
         const landMs = isTurnRiver ? 640 : 500;
-        timersRef.current.push(setTimeout(() => {
+        track(() => {
           setRevealed(i + 1);
           setAnimIndex(i);
-          timersRef.current.push(setTimeout(() => {
+          track(() => {
             if (isTurnRiver) { playFlip(); setShakeKey((k) => k + 1); }
-            else playDeal({ quick: newCount >= 3 });   // crisp tick for a rapid flop
-          }, landMs));
-          timersRef.current.push(setTimeout(() => setAnimIndex((cur) => (cur === i ? -1 : cur)), dealMs));
-        }, delay));
+            else playDeal({ quick: newCount >= 3 });
+          }, landMs);
+          track(() => setAnimIndex((cur) => (cur === i ? -1 : cur)), dealMs);
+        }, delay);
       }
       prev.dealt = dealtCount;
     } else if (dealtCount < prev.dealt) {
-      // Board shrank without a hand change (shouldn't happen) → just sync.
       prev.dealt = dealtCount;
       setRevealed(dealtCount);
     }
 
-    return () => {}; // timers cleared on next run / unmount below
+    return () => { cancelled = true; clearAll(); };
   }, [handId, dealtCount]);
 
   // Warm the audio sample cache once so the first deal/flip/win plays instantly.
   useEffect(() => { preloadTableSounds(); }, []);
 
-  // Cleanup any pending deal timers on unmount.
+  // Final safety: clear any residual deal timers on unmount.
   useEffect(() => () => { timersRef.current.forEach(clearTimeout); }, []);
 
   // Whole-table "earthquake" shake when the turn/river lands. Restart the CSS
@@ -312,6 +344,7 @@ export default function RedTable({
 
   const heroP = hero ? engineBySeat[hero.index] : null;
   const potTotal = game?.potTotal || 0;
+  const potShown = useCountUp(potTotal, 550);   // pot number rolls up smoothly
 
   // Winners (for showdown "+chips" flourishes), by seat.
   const winnersBySeat = {};
@@ -330,6 +363,14 @@ export default function RedTable({
   if (hero) seatPos[hero.index] = { x: 650, y: 690 }; // hero cards / bottom-centre
 
   const isShowdown = game?.street === 'showdown';
+  // Re-buy chip amount from the table config (clamped like the server), so the
+  // busted overlay shows the real number rather than a hardcoded literal.
+  const rebuyAmount = (() => {
+    const b = game?.config?.buyIn || {};
+    const want = game?.config?.rebuy?.amount ?? b.startingStack ?? 10000;
+    const max = b.max ?? want;
+    return Math.min(max, Math.max(b.startingStack ?? 0, want));
+  })();
   const winnerList = (game?.winners || []).map((w) => {
     const p = engineBySeat[w.seat];
     const occ = seats.find((s) => s.index === w.seat)?.occupant;
@@ -472,11 +513,13 @@ export default function RedTable({
   const powerDisabled = (type) => !seated || usedPowers[type] || (type === 'blindSwap' && !swapOpen);
 
   // Show-cards is offered once the hand is decided (showdown) or you're the last
-  // one standing, and only when your cards aren't already revealed.
+  // one standing — and now ALSO right after you fold, so you can flash a bluff.
+  // Only hidden once your cards are already revealed.
   const heroRevealed = !!heroP?.revealed;
   const contestants = (game?.players || []).filter((p) => !p.folded).length;
-  const canShow = seated && !heroP?.folded && !heroRevealed && (isShowdown || contestants <= 1) && contestants >= 1;
-  const doShowCards = () => { if (!canShow) return; playHover(); onShowCards?.(); };
+  const canShow = seated && !heroRevealed && heroP?.hole?.length > 0
+    && (isShowdown || contestants <= 1 || heroP?.folded);
+  const doShowCards = () => { if (!canShow) return; playFlip(); onShowCards?.(); };
 
   return (
     <div
@@ -619,7 +662,7 @@ export default function RedTable({
                 <div className="rt-rebuy__title">You're out of chips</div>
                 <div className="rt-rebuy__sub">Buy back in to keep playing this table.</div>
                 <button className="rt-rebuy__btn" onClick={() => { playHover(); onRebuy(); }}>
-                  Buy in — {fmt(10000)} chips
+                  Buy in — {fmt(rebuyAmount)} chips
                 </button>
                 {buyInsUsed > 0 && (
                   <div className="rt-rebuy__count">Buy-ins so far: <b>{buyInsUsed}</b></div>
@@ -648,7 +691,7 @@ export default function RedTable({
             </div>
             <div className="rt-pot__row">
               <ChipStacks amount={potTotal} />
-              <div className="rt-pot__pill"><div className="rt-pot__amt">{fmt(potTotal)}</div></div>
+              <div className="rt-pot__pill" key={potTotal}><div className="rt-pot__amt">{fmt(potShown)}</div></div>
             </div>
           </div>
 
@@ -775,7 +818,7 @@ export default function RedTable({
           {/* ── HERO: your cards, bank, hand read ── */}
           {hero && (
             <>
-              <div className="rt-hero-cards">
+              <div className="rt-hero-cards" key={`hero-${handId}`}>
                 {heroP?.hole?.length ? heroP.hole.slice(0, 2).map((code, idx) => {
                   const c = parseCard(code);
                   const isLeft = idx === 0;
@@ -961,7 +1004,7 @@ export default function RedTable({
               <div className="rt-camctrls">
                 <button
                   className={`rt-cambtn ${localAV.micOn ? 'rt-cambtn--on' : 'rt-cambtn--off'}`}
-                  onClick={() => { console.log('[AV] MIC BUTTON clicked, micOn=', localAV.micOn); localAV.toggleMic(); try { playHover(); } catch {} }}
+                  onClick={() => { localAV.toggleMic(); try { playHover(); } catch {} }}
                   title={localAV.micOn ? 'Turn microphone off' : 'Turn microphone on'}
                   aria-label={localAV.micOn ? 'Mute mic' : 'Unmute mic'}
                 >
@@ -1071,7 +1114,7 @@ function Seat({ seat, p, anchor, grad, pill, isTurn, isButton, rightSide, win, t
       {pill && (
         <div className="rt-pill" style={{ color: pill.color, background: pill.bg, border: `1px solid ${pill.bd}` }}>{pill.text}</div>
       )}
-      <div className="rt-avatarwrap" style={{ width: size, height: size, opacity: folded ? 0.55 : 1 }}>
+      <div className="rt-avatarwrap" style={{ width: size, height: size, opacity: folded ? 0.4 : 1, transform: folded ? 'scale(.9)' : 'scale(1)', filter: folded ? 'grayscale(.6)' : 'none' }}>
         <div
           className="rt-avatar"
           style={{
@@ -1101,15 +1144,30 @@ function Seat({ seat, p, anchor, grad, pill, isTurn, isButton, rightSide, win, t
           </>
         )}
 
-        {/* folded/hole indicator — two mini face-down cards like the mockup */}
-        <div className={`rt-seatcards ${rightSide ? 'rt-seatcards--l' : 'rt-seatcards--r'}`}>
-          <div className="rt-seatcard rt-seatcard--behind" />
-          <div className="rt-seatcard">
-            <span className="rt-seatcard__pips">
-              <span className="rt-pip rt-pip--a" /><span className="rt-pip rt-pip--b" />
-            </span>
+        {/* Hole cards: face-DOWN by default, but when this player chose to reveal
+            (Show Cards / showdown) they FLIP FACE-UP so everyone sees them, with a
+            staggered flip animation. */}
+        {p?.revealed && p.hole?.some(Boolean) ? (
+          <div className={`rt-seatcards rt-seatcards--reveal ${rightSide ? 'rt-seatcards--l' : 'rt-seatcards--r'}`} key={`rev-${seat.index}`}>
+            {p.hole.slice(0, 2).map((code, i) => {
+              const c = parseCard(code);
+              return (
+                <div key={i} className={`rt-seatcard rt-seatcard--face rt-seatcard--flip${i === 0 ? ' rt-seatcard--behind' : ''}`} style={{ animationDelay: `${i * 0.12}s` }}>
+                  {c && <span className="rt-seatcard__rank" style={{ color: c.color }}>{c.rank}<b>{c.glyph}</b></span>}
+                </div>
+              );
+            })}
           </div>
-        </div>
+        ) : (
+          <div className={`rt-seatcards ${rightSide ? 'rt-seatcards--l' : 'rt-seatcards--r'}`}>
+            <div className="rt-seatcard rt-seatcard--behind" />
+            <div className="rt-seatcard">
+              <span className="rt-seatcard__pips">
+                <span className="rt-pip rt-pip--a" /><span className="rt-pip rt-pip--b" />
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="rt-seatmeta">
@@ -1259,7 +1317,10 @@ const CSS = `
 .rt-pot{position:absolute;top:388px;left:50%;transform:translateX(-50%);z-index:8;display:flex;flex-direction:column;align-items:center;gap:8px;}
 .rt-pot__label{display:flex;align-items:center;gap:8px;font-size:19px;color:#fff;letter-spacing:.6px;}
 .rt-pot__row{display:flex;align-items:flex-end;gap:18px;}
-.rt-pot__pill{display:flex;align-items:center;justify-content:center;padding:8px 28px;border:2px solid rgba(255,255,255,.5);border-radius:999px;background:rgba(255,255,255,.08);}
+.rt-pot__pill{display:flex;align-items:center;justify-content:center;padding:8px 28px;border:2px solid rgba(255,255,255,.5);border-radius:999px;background:rgba(255,255,255,.08);
+  /* quick scale-punch + gold glow each time the pot changes (keyed re-mount) */
+  animation:rt-pot-punch .4s cubic-bezier(.2,.9,.3,1.3) both;}
+@keyframes rt-pot-punch{0%{transform:scale(1);}35%{transform:scale(1.12);box-shadow:0 0 22px rgba(230,200,119,.5);border-color:rgba(230,200,119,.9);}100%{transform:scale(1);}}
 .rt-pot__amt{font-size:32px;font-weight:600;letter-spacing:-1px;line-height:1;color:#e6c877;}
 /* dealer deck pill under the pot (decorative, matches the mockup) */
 .rt-deck{position:absolute;top:492px;left:50%;transform:translateX(-50%);z-index:6;display:grid;place-items:center;width:38px;height:24px;border-radius:999px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);box-shadow:inset 0 1px 0 rgba(255,255,255,.12);}
@@ -1422,10 +1483,16 @@ const CSS = `
 .rt-card__tl{display:flex;align-items:flex-start;gap:1px;font-size:24px;font-weight:700;line-height:1;position:absolute;top:11px;left:13px;}
 .rt-card__tl span{font-size:14px;}
 .rt-card__br{position:absolute;bottom:11px;right:13px;font-size:31px;line-height:1;}
-.rt-seat{position:absolute;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:9px;z-index:5;}
-.rt-pill{padding:4px 13px;border-radius:999px;font-size:12px;font-weight:500;}
-.rt-avatarwrap{position:relative;}
-.rt-avatar{position:relative;border-radius:50%;overflow:hidden;display:grid;place-items:center;}
+.rt-seat{position:absolute;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:9px;z-index:5;
+  animation:rt-seat-in .45s cubic-bezier(.2,.8,.3,1) both;}
+@keyframes rt-seat-in{0%{opacity:0;transform:translateX(-50%) scale(.82);}100%{opacity:1;transform:translateX(-50%) scale(1);}}
+/* status pill cross-fades/pops when the action changes (Called → Raised → …) */
+.rt-pill{padding:4px 13px;border-radius:999px;font-size:12px;font-weight:500;animation:rt-pill-in .3s cubic-bezier(.2,.9,.3,1.2) both;transition:color .25s ease, background .25s ease;}
+@keyframes rt-pill-in{0%{opacity:0;transform:translateY(4px) scale(.85);}100%{opacity:1;transform:translateY(0) scale(1);}}
+/* Folding eases out (dim + slight shrink + desaturate) instead of snapping. */
+.rt-avatarwrap{position:relative;transition:opacity .35s ease, transform .35s ease, filter .35s ease;}
+/* The active-player glow now SLIDES around the table as the turn moves. */
+.rt-avatar{position:relative;border-radius:50%;overflow:hidden;display:grid;place-items:center;transition:box-shadow .35s cubic-bezier(.3,.7,.3,1);}
 .rt-avatar__fallback{position:absolute;inset:0;display:grid;place-items:center;z-index:0;}
 .rt-avatar__video{position:absolute;inset:0;width:100%!important;height:100%!important;object-fit:cover;border-radius:50%;z-index:1;background:#0b0c16;}
 .rt-avatar__video video{width:100%!important;height:100%!important;object-fit:cover;border-radius:50%;}
@@ -1445,6 +1512,27 @@ const CSS = `
 .rt-pip{position:absolute;top:0;width:12px;height:12px;border-radius:50%;}
 .rt-pip--a{left:0;background:#c9cbe0;}
 .rt-pip--b{left:8px;background:#fff;border:1.5px solid #c9cbe0;}
+/* Revealed hole cards — face-up mini cards that FLIP UP into view with a glow. */
+.rt-seatcards--reveal{z-index:6;}
+.rt-seatcard--face{background:#fff;box-shadow:0 10px 22px rgba(0,0,0,.6),0 0 18px rgba(230,200,119,.4);}
+.rt-seatcard--face .rt-seatcard__rank{display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1;font-weight:800;font-size:17px;transform:rotate(11deg);}
+.rt-seatcards--l .rt-seatcard--face .rt-seatcard__rank{transform:rotate(-11deg);}
+.rt-seatcard--face .rt-seatcard__rank b{font-size:14px;font-weight:800;}
+/* The flip: card starts edge-on face-down and rotates up to face-up + a small pop. */
+.rt-seatcard--flip{transform-style:preserve-3d;animation:rt-seatflip .55s cubic-bezier(.2,.85,.3,1.05) both;}
+@keyframes rt-seatflip{
+  0%  {opacity:0;transform:rotateY(-180deg) rotate(-11deg) translateY(10px) scale(.7);}
+  55% {opacity:1;transform:rotateY(0deg) rotate(-11deg) translateY(-4px) scale(1.14);}
+  100%{opacity:1;transform:rotateY(0deg) rotate(-11deg) translateY(0) scale(1);}
+}
+.rt-seatcards--l .rt-seatcard--flip{animation-name:rt-seatflip-l;}
+@keyframes rt-seatflip-l{
+  0%  {opacity:0;transform:rotateY(180deg) rotate(11deg) translateY(10px) scale(.7);}
+  55% {opacity:1;transform:rotateY(0deg) rotate(11deg) translateY(-4px) scale(1.14);}
+  100%{opacity:1;transform:rotateY(0deg) rotate(11deg) translateY(0) scale(1);}
+}
+.rt-seatcard--face.rt-seatcard--behind{position:absolute;left:-8px;top:4px;}
+.rt-seatcards--l .rt-seatcard--face.rt-seatcard--behind{left:auto;right:-8px;}
 .rt-seatmeta{display:flex;flex-direction:column;align-items:center;gap:5px;margin-top:2px;}
 .rt-seatname{display:flex;align-items:center;gap:8px;font-size:17px;font-weight:600;letter-spacing:-.2px;}
 .rt-dchip{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;border:1.5px solid #565a75;font-size:11px;font-weight:500;color:#b9bad0;}
@@ -1455,8 +1543,11 @@ const CSS = `
 .rt-win{font-size:15px;font-weight:700;color:#3ddc97;}
 .rt-hero-cards{position:absolute;bottom:94px;left:50%;transform:translateX(-50%);z-index:5;width:250px;height:176px;}
 .rt-herocard{position:absolute;width:105px;height:147px;background:#fff;border-radius:15px;padding:14px 16px;box-shadow:0 26px 48px rgba(0,0,0,.6),0 8px 14px rgba(0,0,0,.4);}
-.rt-herocard--l{left:44px;bottom:0;transform:rotate(-13deg);}
-.rt-herocard--r{right:36px;bottom:6px;transform:rotate(5deg);}
+/* Your cards slide up from the bottom edge and fan into their rotations. */
+.rt-herocard--l{left:44px;bottom:0;transform:rotate(-13deg);animation:rt-hero-l .5s cubic-bezier(.2,.85,.3,1.05) both;}
+.rt-herocard--r{right:36px;bottom:6px;transform:rotate(5deg);animation:rt-hero-r .5s cubic-bezier(.2,.85,.3,1.05) .08s both;}
+@keyframes rt-hero-l{0%{opacity:0;transform:translateY(70px) rotate(6deg) scale(.85);}100%{opacity:1;transform:translateY(0) rotate(-13deg) scale(1);}}
+@keyframes rt-hero-r{0%{opacity:0;transform:translateY(70px) rotate(-6deg) scale(.85);}100%{opacity:1;transform:translateY(0) rotate(5deg) scale(1);}}
 .rt-herocard--back{background:linear-gradient(150deg,#8b6bff,#4a2fb0);border:1px solid rgba(255,255,255,.3);}
 .rt-herocard__tl{display:flex;align-items:flex-start;gap:2px;font-size:30px;font-weight:700;line-height:1;}
 .rt-herocard__tl span{font-size:18px;}
@@ -1581,29 +1672,49 @@ const CSS = `
   background:linear-gradient(180deg,rgba(58,48,92,.96),rgba(30,26,48,.97));border:1px solid rgba(155,124,255,.5);
   box-shadow:0 12px 30px rgba(0,0,0,.5);animation:rt-peekin .3s cubic-bezier(.34,1.56,.64,1);}
 .rt-bottombar{position:absolute;bottom:0;left:0;right:0;height:82px;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:0 40px;z-index:7;}
-.rt-actions{display:flex;align-items:center;gap:44px;}
-.rt-act{display:flex;align-items:center;gap:9px;font-size:19px;font-weight:500;background:none;border:none;cursor:pointer;font-family:inherit;padding:6px 4px;transition:transform .1s ease, filter .1s ease;}
-.rt-act:hover{transform:translateY(-1px);filter:brightness(1.15);}
-.rt-act:active{transform:translateY(0);}
-.rt-act--fold{color:#e5484d;}
-.rt-act--raise{color:#3ddc97;}
-.rt-act--check{color:#c9cbe0;}
-.rt-act sup{font-size:11px;opacity:.7;margin-left:1px;}
+.rt-actions{display:flex;align-items:center;gap:16px;transition:opacity .3s ease;}
+/* Tactile pill buttons: each has a tinted glass fill, a color-matched glow that
+   blooms on hover, a satisfying lift + press, and a soft ring. */
+.rt-act{position:relative;display:flex;align-items:center;gap:9px;font-size:18px;font-weight:600;cursor:pointer;font-family:inherit;
+  padding:12px 26px;border-radius:14px;border:1px solid transparent;letter-spacing:.2px;
+  background:rgba(255,255,255,.04);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  transition:transform .16s cubic-bezier(.2,.8,.3,1), box-shadow .2s ease, background .2s ease, border-color .2s ease, filter .12s ease;
+  will-change:transform;}
+.rt-act:hover{transform:translateY(-3px);}
+.rt-act:active{transform:translateY(-1px) scale(.97);transition-duration:.06s;}
+.rt-act sup{font-size:11px;opacity:.6;margin-left:2px;font-weight:700;}
+.rt-act--fold{color:#ff6a72;border-color:rgba(255,106,114,.28);background:linear-gradient(180deg,rgba(60,20,26,.5),rgba(40,14,20,.6));}
+.rt-act--fold:hover{color:#ff8a90;border-color:rgba(255,106,114,.6);box-shadow:0 10px 26px rgba(0,0,0,.4),0 0 26px rgba(255,106,114,.35);}
+.rt-act--raise{color:#3ddc97;border-color:rgba(61,220,151,.32);background:linear-gradient(180deg,rgba(18,40,28,.55),rgba(12,28,20,.65));}
+.rt-act--raise:hover{color:#5cf0ad;border-color:rgba(61,220,151,.7);box-shadow:0 10px 26px rgba(0,0,0,.4),0 0 30px rgba(61,220,151,.42);}
+.rt-act--check{color:#dfe2f2;border-color:rgba(255,255,255,.16);background:linear-gradient(180deg,rgba(40,42,64,.5),rgba(28,30,48,.6));}
+.rt-act--check:hover{color:#fff;border-color:rgba(180,190,255,.5);box-shadow:0 10px 26px rgba(0,0,0,.4),0 0 26px rgba(150,165,255,.32);}
+/* It's your turn → the whole bar gently breathes so your eye is drawn to it. */
+.rt-actions:not(.rt-actions--off) .rt-act{animation:rt-act-breathe 2.6s ease-in-out infinite;}
+.rt-actions:not(.rt-actions--off) .rt-act--raise{animation-delay:.2s;}
+.rt-actions:not(.rt-actions--off) .rt-act--check{animation-delay:.4s;}
+@keyframes rt-act-breathe{0%,100%{box-shadow:0 6px 18px rgba(0,0,0,.35);}50%{box-shadow:0 8px 22px rgba(0,0,0,.4),0 0 16px rgba(255,255,255,.06);}}
 /* Off your turn: dim + non-interactive so you don't fire illegal actions. */
-.rt-actions--off{opacity:.4;pointer-events:none;}
-.rt-act--disabled{opacity:.4;pointer-events:none;}
+.rt-actions--off{opacity:.32;pointer-events:none;filter:saturate(.6);}
+.rt-actions--off .rt-act{animation:none;}
+.rt-act--disabled{opacity:.35;pointer-events:none;filter:grayscale(.4);}
 /* ── Raise dialer (slider + quick sizes) ── */
-.rt-dialer{position:absolute;left:270px;bottom:96px;z-index:12;width:340px;padding:15px 16px;border-radius:16px;background:rgba(12,13,24,.97);border:1px solid rgba(61,220,151,.3);box-shadow:0 22px 50px rgba(0,0,0,.7),0 0 30px rgba(61,220,151,.14);backdrop-filter:blur(10px);display:flex;flex-direction:column;gap:11px;}
+.rt-dialer{position:absolute;left:270px;bottom:96px;z-index:12;width:340px;padding:15px 16px;border-radius:16px;background:rgba(12,13,24,.97);border:1px solid rgba(61,220,151,.3);box-shadow:0 22px 50px rgba(0,0,0,.7),0 0 30px rgba(61,220,151,.14);backdrop-filter:blur(10px);display:flex;flex-direction:column;gap:11px;
+  transform-origin:0% 100%;animation:rt-dialer-in .28s cubic-bezier(.18,.9,.3,1.25) both;}
+@keyframes rt-dialer-in{0%{opacity:0;transform:translateY(16px) scale(.9);}100%{opacity:1;transform:translateY(0) scale(1);}}
 .rt-dialer__head{display:flex;align-items:baseline;justify-content:space-between;}
 .rt-dialer__label{font-size:13px;color:#8a8ca6;font-weight:600;letter-spacing:.3px;text-transform:uppercase;}
 .rt-dialer__amt{font-size:26px;font-weight:700;color:#3ddc97;letter-spacing:-.5px;}
 .rt-dialer__range{-webkit-appearance:none;appearance:none;width:100%;height:8px;border-radius:999px;background:linear-gradient(90deg,#3ddc97 0%,#2a2b40 0%);outline:none;cursor:pointer;}
-.rt-dialer__range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;border:3px solid #3ddc97;box-shadow:0 2px 8px rgba(0,0,0,.5);cursor:grab;margin-top:-1px;}
+.rt-dialer__range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;border:3px solid #3ddc97;box-shadow:0 2px 8px rgba(0,0,0,.5);cursor:grab;margin-top:-1px;transition:transform .12s ease, box-shadow .12s ease;}
+.rt-dialer__range::-webkit-slider-thumb:hover{transform:scale(1.15);box-shadow:0 2px 10px rgba(0,0,0,.5),0 0 12px rgba(61,220,151,.6);}
+.rt-dialer__range:active::-webkit-slider-thumb{cursor:grabbing;transform:scale(1.25);}
 .rt-dialer__range::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:#fff;border:3px solid #3ddc97;box-shadow:0 2px 8px rgba(0,0,0,.5);cursor:grab;}
 .rt-dialer__marks{display:flex;justify-content:space-between;font-size:12px;color:#565a75;margin-top:-6px;}
 .rt-dialer__quick{display:flex;gap:8px;}
 .rt-dialer__quick button{flex:1;padding:8px 0;border-radius:10px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);color:#c9cbe0;font-size:13px;font-weight:600;font-family:inherit;cursor:pointer;transition:background .12s ease;}
 .rt-dialer__quick button:hover{background:rgba(61,220,151,.18);color:#fff;}
-.rt-dialer__confirm{padding:12px 0;border-radius:12px;background:linear-gradient(180deg,#3ddc97,#26b87c);border:none;color:#07130d;font-size:16px;font-weight:700;font-family:inherit;cursor:pointer;transition:filter .12s ease;}
-.rt-dialer__confirm:hover{filter:brightness(1.08);}
+.rt-dialer__confirm{padding:12px 0;border-radius:12px;background:linear-gradient(180deg,#3ddc97,#26b87c);border:none;color:#07130d;font-size:16px;font-weight:700;font-family:inherit;cursor:pointer;transition:filter .12s ease, transform .1s cubic-bezier(.2,.8,.3,1), box-shadow .15s ease;}
+.rt-dialer__confirm:hover{filter:brightness(1.08);transform:translateY(-1px);box-shadow:0 8px 20px rgba(61,220,151,.4);}
+.rt-dialer__confirm:active{transform:translateY(0) scale(.98);}
 `;

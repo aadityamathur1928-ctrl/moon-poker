@@ -106,8 +106,10 @@ export function defaultRoomConfig(overrides = {}) {
     format: 'nlhe',
     variant: { name: 'Standard', wildRanks: [], naturalBeatsWild: true, bettingStructure: 'no-limit', smallBlind: 10, bigBlind: 20, ante: 0, startingStack: 1500 },
     maxSeats: 6,
-    buyIn: { min: 500, max: 3000, startingStack: 1500 },
-    rebuy: { allowed: true, maxTopUp: 3000 },
+    buyIn: { min: 500, max: 10000, startingStack: 1500 },
+    // `amount` is the fresh stack granted on a re-buy after busting. Bots and
+    // humans both use it, so nobody exceeds buyIn.max inconsistently.
+    rebuy: { allowed: true, amount: 10000, maxTopUp: 10000 },
     turnSeconds: DEFAULT_TURN_SECONDS,
     timeBankSeconds: DEFAULT_TIME_BANK_SECONDS,
     powers: { enabled: false, allowed: [] },

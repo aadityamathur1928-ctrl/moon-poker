@@ -11,9 +11,6 @@ import { updateUser } from './store.js';
 
 const BOT_NAMES = ['Nova', 'Orion', 'Vega', 'Lyra', 'Atlas', 'Rhea', 'Cass', 'Juno'];
 
-// Chips granted per re-buy when a player busts out (stack hits 0).
-const REBUY_AMOUNT = 10000;
-
 // Card {rank,suit} → display object for the home stat card.
 const SUIT_SYM = ['♠', '♥', '♦', '♣'];
 const RANK_LABEL = { 14: 'A', 13: 'K', 12: 'Q', 11: 'J' };
@@ -44,6 +41,7 @@ export class Room {
 
     this.turnTimer = null;
     this.betweenHandTimer = null;
+    this.runoutTimer = null;     // dedicated to the all-in board run-out (never shared)
     this.deadlineAt = 0;
     this.handHistories = [];
     this.chat = [];
@@ -68,6 +66,15 @@ export class Room {
       seat.buyInsUsed = 1;   // bots also start on their first buy-in
       seated++;
     }
+  }
+
+  // Fresh stack granted on a re-buy — configured amount, but never above the
+  // table's max buy-in, and at least the starting stack. Same for bots & humans.
+  _rebuyStack() {
+    const b = this.config.buyIn || {};
+    const want = this.config.rebuy?.amount ?? b.startingStack ?? 1500;
+    const max = b.max ?? want;
+    return Math.min(max, Math.max(b.startingStack ?? 0, want));
   }
 
   occupiedSeats() { return this.seats.filter((s) => s.occupant); }
@@ -162,7 +169,7 @@ export class Room {
       && this.engine.state.players.some((p) => p.seat === seat.index && !p.folded && p.stack > 0);
     if (inLiveHand) return { ok: false, error: 'finish the current hand first' };
 
-    seat.stack = REBUY_AMOUNT;
+    seat.stack = this._rebuyStack();
     seat.buyInsUsed = (seat.buyInsUsed || 0) + 1;
     seat.status = 'sitting-in';
     // Idle table (everyone was busted) can start again now that chips are back.
@@ -207,7 +214,7 @@ export class Room {
       if (seat && seat.occupant) {
         seat.stack = p.stack;
         if (seat.stack <= 0) {
-          if (this.config.rebuy?.allowed && seat.occupant.isBot) { seat.stack = this.config.buyIn.startingStack; seat.buyInsUsed = (seat.buyInsUsed || 1) + 1; }
+          if (this.config.rebuy?.allowed && seat.occupant.isBot) { seat.stack = this._rebuyStack(); seat.buyInsUsed = (seat.buyInsUsed || 1) + 1; }
           else seat.status = 'busted';
         }
       }
@@ -234,7 +241,7 @@ export class Room {
     }
   }
 
-  _scheduleTurn() {
+  _scheduleTurn(overrideMs = null) {
     clearTimeout(this.turnTimer);
     const s = this.engine.state;
     if (!s || s.street === 'showdown') return this._endHand();
@@ -242,10 +249,13 @@ export class Room {
     const player = s.players[pos];
     if (!player) return;
     const seconds = this.config.turnSeconds || 30;
-    this.deadlineAt = Date.now() + seconds * 1000;
+    const ms = overrideMs != null ? Math.max(500, overrideMs) : seconds * 1000;
+    this.deadlineAt = Date.now() + ms;
 
     if (player.isBot) {
-      this.turnTimer = setTimeout(() => this._botAct(player.seat), botThinkMs(player.difficulty));
+      // A bot's think time is capped so it never outlasts the (possibly shortened)
+      // deadline — keeps the enforced clock and the shown clock in sync.
+      this.turnTimer = setTimeout(() => this._botAct(player.seat), Math.min(botThinkMs(player.difficulty), ms));
     } else {
       // Human clock: on timeout auto-check else auto-fold (PRD §3.4).
       this.turnTimer = setTimeout(() => {
@@ -255,7 +265,7 @@ export class Room {
         if (!cp || cp.seat !== player.seat) return;
         const toCall = cur.currentBet - cp.bet;
         this.act(player.seat, toCall > 0 ? 'fold' : 'check', 0);
-      }, seconds * 1000);
+      }, ms);
     }
     this.broadcast();
   }
@@ -287,36 +297,67 @@ export class Room {
 
   // Pace an all-in run-out: reveal the current board, then deal each remaining
   // street after a beat so the deal animation FINISHES on the client before the
-  // next street lands (no overlapping/stuttering animations), and only settle
-  // (show the winner) once the river is out. The delay depends on how many cards
-  // the just-dealt street had — a 3-card flop needs longer than a single card.
+  // next street lands, and only settle (show the winner) once the river is out.
+  // Uses its OWN dedicated timer (never the shared betweenHandTimer) so nothing
+  // else can accidentally cancel a mid-flight run-out and strand the hand. A
+  // watchdog force-settles if a step ever fails to advance the board, so the
+  // table can never hang with runningOut=true and no scheduled step.
   _runOutBoard() {
     clearTimeout(this.turnTimer);
-    clearTimeout(this.betweenHandTimer);
+    clearTimeout(this.runoutTimer);
     // Client cadence: flop ≈ 3 cards × ~260ms stagger + ~900ms animation ≈ 1.9s;
     // a single turn/river card ≈ ~1.15s animation + shake ≈ 1.5s. Add headroom.
     const delayForBoard = (n) => (n >= 3 ? 2100 : 1550);
     const tick = () => {
       const s = this.engine.state;
-      if (!s || s.street === 'showdown') return;
-      const { done } = this.engine.runoutStep();
-      if (done) { this._endHand(); return; }
+      if (!s || s.street === 'showdown') return;   // already settled elsewhere
+      const before = s.board.filter(Boolean).length;
+      let done;
+      try {
+        ({ done } = this.engine.runoutStep());
+      } catch (e) {
+        console.error('[room] runoutStep failed — force-settling:', e?.message || e);
+        try { this.engine.forceSettle?.(); } catch {}
+        this._endHand();
+        return;
+      }
+      if (done || this.engine.state.street === 'showdown') { this._endHand(); return; }
+      const after = this.engine.state.board.filter(Boolean).length;
+      // Safety: if a step didn't advance the board AND didn't settle, don't loop
+      // forever — settle now so the pot is always awarded.
+      if (after <= before) {
+        console.warn('[room] run-out stalled (no new card) — force-settling');
+        try { this.engine.forceSettle?.(); } catch {}
+        this._endHand();
+        return;
+      }
       this.broadcast('actionApplied');   // new street on the board → client animates
-      const dealt = this.engine.state.board.filter(Boolean).length;
-      // Wait proportional to what was JUST revealed (flop=3 vs single card).
-      this.betweenHandTimer = setTimeout(tick, delayForBoard(dealt <= 3 ? 3 : 1));
+      this.runoutTimer = setTimeout(tick, delayForBoard(after <= 3 ? 3 : 1));
     };
     // First beat lets the flop that arrived with the all-in finish animating
     // before the turn lands.
-    this.betweenHandTimer = setTimeout(tick, delayForBoard(this.engine.state.board.filter(Boolean).length));
+    this.runoutTimer = setTimeout(tick, delayForBoard(this.engine.state.board.filter(Boolean).length));
   }
 
   usePower(seat, type, targets) {
     const res = this.engine.usePower(seat, type, targets);
     if (res.ok) {
-      // Time Steal shaves the current actor's deadline.
-      if (type === 'timeSteal') this.deadlineAt = Math.max(Date.now() + 3000, this.deadlineAt - 15000);
-      this.broadcast('powerUsed');
+      // Time Steal shaves the current actor's clock — reschedule the ACTUAL timer
+      // (not just the shown deadline) so the auto-fold fires at the new time too.
+      // BUT only while there's genuinely a live turn to steal: if the hand has
+      // already settled (showdown / between hands), rescheduling would re-enter
+      // _scheduleTurn's showdown branch and wrongly fire _endHand a second time.
+      if (type === 'timeSteal') {
+        const s = this.engine.state;
+        if (this.state === 'active' && s && s.street !== 'showdown' && s.toActPos >= 0) {
+          const remaining = Math.max(3000, (this.deadlineAt - Date.now()) - 15000);
+          this._scheduleTurn(remaining);
+        } else {
+          this.broadcast('powerUsed');   // nothing to reschedule — just relay
+        }
+      } else {
+        this.broadcast('powerUsed');
+      }
     }
     return res; // { ok, state, info } — info is relayed to the acting player
   }
@@ -366,13 +407,25 @@ export class Room {
 
   _endHand() {
     clearTimeout(this.turnTimer);
+    clearTimeout(this.runoutTimer);   // run-out (if any) is finished now
+    // Idempotency guard: settling the SAME hand twice would double-count stats,
+    // duplicate the history, and re-trigger grading. Record which hand we've
+    // already ended and bail on a repeat.
+    const hid = this.engine.state?.handId;
+    if (hid != null && this._endedHandId === hid) return;
+    this._endedHandId = hid;
     this.broadcast('showdown');
     this._recordHandResults();
     const history = this.engine.buildHandHistory();
     this.handHistories.push(history);
     if (this.handHistories.length > 50) this.handHistories.shift();
-    // Async grading (PRD §5, §8.3) — off the realtime loop.
-    if (this.onGrade) Promise.resolve().then(() => this.onGrade(history, this));
+    // Async grading (PRD §5, §8.3) — off the realtime loop. Never let a grade
+    // error become an unhandled rejection (it would vanish silently).
+    if (this.onGrade) {
+      Promise.resolve()
+        .then(() => this.onGrade(history, this))
+        .catch((e) => console.error('[room] grading failed:', e?.message || e));
+    }
     this._syncSeatsFromEngine();
     // Next hand after a showdown beat.
     clearTimeout(this.betweenHandTimer);
@@ -458,6 +511,7 @@ export class Room {
   close() {
     clearTimeout(this.turnTimer);
     clearTimeout(this.betweenHandTimer);
+    clearTimeout(this.runoutTimer);
     this.state = 'closed';
   }
 }
